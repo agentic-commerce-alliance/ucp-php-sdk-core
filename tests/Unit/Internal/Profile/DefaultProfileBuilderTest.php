@@ -21,9 +21,11 @@ use Ucp\Sdk\Kernel\Operation\CapabilityModuleInterface;
 use Ucp\Sdk\Kernel\Operation\ConfiguredCapabilityModuleInterface;
 use Ucp\Sdk\Kernel\Operation\OperationRegistry;
 use Ucp\Sdk\Kernel\RequestContext;
+use Ucp\Sdk\Module\LocationModule;
 use Ucp\Sdk\Protocol\ProtocolPackInterface;
 use Ucp\Sdk\Protocol\Version\V20260408\SpecMetadata as SpecMetadata20260408;
 use Ucp\Sdk\Protocol\Version\V20260825\SpecMetadata as SpecMetadata20260825;
+use Ucp\Sdk\Provider\LocationProviderInterface;
 use Ucp\Sdk\Provider\PaymentHandlerInterface;
 
 #[CoversClass(DefaultProfileBuilder::class)]
@@ -88,6 +90,41 @@ final class DefaultProfileBuilderTest extends TestCase
     }
 
     #[Test]
+    public function aBusinessWithoutLocationPublishesOnlyTheShoppingService(): void
+    {
+        $profile = $this->builder->build($this->config(), $this->pack(UcpProtocolVersion::V20260825));
+
+        self::assertSame(['dev.ucp.shopping'], array_keys($profile->services));
+    }
+
+    #[Test]
+    public function theCommonServiceOnlyListsTheTransportsTheCommonSchemasDefine(): void
+    {
+        $builder = new DefaultProfileBuilder(new OperationRegistry([new LocationModule($this->createMock(LocationProviderInterface::class))]));
+
+        $profile = $builder->build($this->config(), $this->pack(UcpProtocolVersion::V20260825));
+
+        self::assertSame(['dev.ucp.shopping', 'dev.ucp.common'], array_keys($profile->services));
+        self::assertSame(
+            [['transport' => 'rest', 'endpoint' => 'https://shop.example/ucp/v1']],
+            array_map(static fn (ProfileEntity $service): array => $service->members, $profile->services['dev.ucp.common']),
+        );
+    }
+
+    #[Test]
+    public function restrictingTheEnabledCapabilitiesAwayFromLocationDropsTheCommonService(): void
+    {
+        $builder = new DefaultProfileBuilder(new OperationRegistry([new LocationModule($this->createMock(LocationProviderInterface::class))]));
+        $config = RuntimeConfig::builder('https://shop.example')
+            ->withProtocol(new ProtocolConfig('https://shop.example', enabledCapabilities: ['dev.ucp.shopping.checkout']))
+            ->build();
+
+        $profile = $builder->build($config, $this->pack(UcpProtocolVersion::V20260825));
+
+        self::assertSame(['dev.ucp.shopping'], array_keys($profile->services));
+    }
+
+    #[Test]
     public function eachVersionAdvertisesItsOwnConfiguredEndpoint(): void
     {
         $config = RuntimeConfig::builder('https://shop.example')
@@ -146,6 +183,41 @@ final class DefaultProfileBuilderTest extends TestCase
         $profile = $this->builder->build($config, $this->pack(UcpProtocolVersion::V20260825));
 
         self::assertSame(['dev.ucp.shopping.fulfillment'], array_keys($profile->capabilities));
+    }
+
+    #[Test]
+    public function fulfillmentExtendsOnlyCheckoutByDefault(): void
+    {
+        $profile = $this->builder->build($this->config(), $this->pack(UcpProtocolVersion::V20260825));
+
+        self::assertSame(['dev.ucp.shopping.checkout'], $profile->capabilities['dev.ucp.shopping.fulfillment'][0]->extends);
+    }
+
+    #[Test]
+    public function aBusinessThatOptsInExtendsFulfillmentToCatalogSearchAndLookup(): void
+    {
+        $profile = $this->builder->build($this->config(fulfillmentOnCatalog: true), $this->pack(UcpProtocolVersion::V20260825));
+
+        self::assertSame(
+            ['dev.ucp.shopping.checkout', 'dev.ucp.shopping.catalog.search', 'dev.ucp.shopping.catalog.lookup'],
+            $profile->capabilities['dev.ucp.shopping.fulfillment'][0]->extends,
+        );
+    }
+
+    #[Test]
+    public function fulfillmentStaysCheckoutOnlyIn20260408WhereTheSchemaHasNoCatalogParent(): void
+    {
+        $profile = $this->builder->build($this->config(fulfillmentOnCatalog: true), $this->pack(UcpProtocolVersion::V20260408));
+
+        self::assertSame(['dev.ucp.shopping.checkout'], $profile->capabilities['dev.ucp.shopping.fulfillment'][0]->extends);
+    }
+
+    #[Test]
+    public function theOptInLeavesOtherCapabilitiesAlone(): void
+    {
+        $profile = $this->builder->build($this->config(fulfillmentOnCatalog: true), $this->pack(UcpProtocolVersion::V20260825));
+
+        self::assertSame([], $profile->capabilities['dev.ucp.shopping.checkout'][0]->extends);
     }
 
     #[Test]
@@ -210,7 +282,7 @@ final class DefaultProfileBuilderTest extends TestCase
     /**
      * @param array<string, string> $externalSupportedVersions
      */
-    private function config(array $externalSupportedVersions = []): RuntimeConfig
+    private function config(array $externalSupportedVersions = [], bool $fulfillmentOnCatalog = false): RuntimeConfig
     {
         return RuntimeConfig::builder('https://shop.example')
             ->withProtocol(new ProtocolConfig(
@@ -218,6 +290,7 @@ final class DefaultProfileBuilderTest extends TestCase
                 UcpProtocolVersion::V20260825,
                 [UcpProtocolVersion::V20260825, UcpProtocolVersion::V20260408],
                 externalSupportedVersions: $externalSupportedVersions,
+                fulfillmentOnCatalog: $fulfillmentOnCatalog,
             ))
             ->withTransport(new TransportConfig([Transport::Rest, Transport::A2a, Transport::Embedded]))
             ->build();
