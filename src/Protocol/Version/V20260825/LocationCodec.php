@@ -13,9 +13,11 @@ use Ucp\Sdk\Domain\Capability\LocationMatch;
 use Ucp\Sdk\Domain\Capability\LocationPage;
 use Ucp\Sdk\Domain\Capability\LocationSearchRequest;
 use Ucp\Sdk\Domain\Capability\LocationSearchResult;
+use Ucp\Sdk\Domain\Common\Message;
 use Ucp\Sdk\Error\ProtocolErrorCode;
 use Ucp\Sdk\Error\UcpProtocolException;
 use Ucp\Sdk\Kernel\Operation\OperationDefinition;
+use Ucp\Sdk\Module\LocationModule;
 use Ucp\Sdk\Protocol\WireDecoderInterface;
 use Ucp\Sdk\Protocol\WireEncoderInterface;
 
@@ -26,12 +28,14 @@ use Ucp\Sdk\Protocol\WireEncoderInterface;
  */
 final class LocationCodec implements WireDecoderInterface, WireEncoderInterface
 {
-    public const OPERATION_SEARCH = 'search_locations';
-    public const OPERATION_LOOKUP = 'lookup_locations';
+    public function __construct(
+        private readonly CommonCodec $common = new CommonCodec(),
+    ) {
+    }
 
     public function supports(OperationDefinition $operation): bool
     {
-        return $operation->name === self::OPERATION_SEARCH || $operation->name === self::OPERATION_LOOKUP;
+        return in_array($operation->name, LocationModule::OPERATIONS, true);
     }
 
     public function decode(OperationDefinition $operation, array $payload): object
@@ -42,7 +46,7 @@ final class LocationCodec implements WireDecoderInterface, WireEncoderInterface
         $signals = $this->objectOrNull($payload['signals'] ?? null, 'signals') ?? [];
         $filters = $this->objectOrNull($payload['filters'] ?? null, 'filters') ?? [];
 
-        if ($operation->name === self::OPERATION_LOOKUP) {
+        if ($operation->name === LocationModule::LOOKUP) {
             return new LocationLookupRequest($this->ids($payload['ids'] ?? null), $context, $signals, $distance, $serves, $filters);
         }
 
@@ -131,15 +135,15 @@ final class LocationCodec implements WireDecoderInterface, WireEncoderInterface
     }
 
     /**
-     * @param array<string, mixed>       $body
-     * @param list<array<string, mixed>> $messages
+     * @param array<string, mixed> $body
+     * @param list<Message>        $messages
      *
      * @return array<string, mixed>
      */
     private function withMessages(array $body, array $messages): array
     {
         if ($messages !== []) {
-            $body['messages'] = $messages;
+            $body['messages'] = array_map($this->common->encodeMessage(...), $messages);
         }
 
         return $body;
